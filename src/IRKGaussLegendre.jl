@@ -57,6 +57,45 @@ module IRKGaussLegendre
     SciMLBase.isadaptive(::IRKAlgorithm) = true
     SciMLBase.isdiscrete(::IRKAlgorithm) = false
 
+    function _irkgl16_applicable(ctx)
+        return ctx.isinplace ? true : (false, "IRKGL16 requires an in-place ODEProblem")
+    end
+
+    if isdefined(SciMLBase, :alg_spec) && isdefined(SciMLBase, :ODEAlgSpec)
+        SciMLBase.alg_spec(::Type{<:IRKGL16}) = (
+            SciMLBase.ODEAlgSpec(
+                id = :irkgl16,
+                name = "IRKGL16",
+                provider = :irkgl,
+                families = (:implicit_rk,),
+                domains = (:nonstiff,),
+                coverage = :comprehensive,
+                tags = (:external, :irkgl, :implicit_rk),
+                kwargs = (simd = false,),
+                applicable = _irkgl16_applicable,
+                dense = true,
+                inplace = true,
+                static = false,
+                mass_matrix = false,
+            ),
+            SciMLBase.ODEAlgSpec(
+                id = :irkgl16_simd,
+                name = "IRKGL16 SIMD",
+                provider = :irkgl,
+                families = (:implicit_rk,),
+                domains = (:nonstiff,),
+                coverage = :comprehensive,
+                tags = (:external, :irkgl, :implicit_rk, :simd),
+                kwargs = (simd = true,),
+                applicable = _irkgl16_applicable,
+                dense = true,
+                inplace = true,
+                static = false,
+                mass_matrix = false,
+            ),
+        )
+    end
+
     export IRKGL16, IRKAlgorithm
     export tcoeffs, CompiledFloats
 
