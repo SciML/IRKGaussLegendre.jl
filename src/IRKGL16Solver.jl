@@ -239,7 +239,7 @@ function SciMLBase.__solve(
     stats.naccept = 0
     stats.nreject = 0
 
-    @unpack u0, tspan, p = prob
+    (; u0, tspan, p) = prob
 
     if (prob.f isa ODEFunction)
         f = SciMLBase.unwrapped_f(prob.f)
@@ -429,7 +429,7 @@ function SciMLBase.__solve(
             zeros(s, s)
         )
 
-        @unpack mu, c, b, nu, alpha, X, Y, Z, kappa, X2, Y2, Z2, eta = coeffs
+        (; mu, c, b, nu, alpha, X, Y, Z, kappa, X2, Y2, Z2, eta) = coeffs
         EstimateCoeffs!(s, alpha, tType)
 
         GaussLegendreCoefficients!(s, mu, c, b, eta, tType)
