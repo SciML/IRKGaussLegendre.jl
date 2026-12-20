@@ -13,8 +13,8 @@ function IRKstep_fixed!(
     ) where {
         uType, realuType, tType, fT, pT,
     }
-    @unpack mu, c, b, nu, alpha = coeffs
-    @unpack p, U, U_, L, L_, F, Dmin, tf, lambdas = cache
+    (; mu, c, b, nu, alpha) = coeffs
+    (; p, U, U_, L, L_, F, Dmin, tf, lambdas) = cache
 
     f = cache.odef
     initial_extrapolation = cache.initial_extrap
@@ -188,8 +188,8 @@ function IRKNGLstep_fixed_2nd!(
     ) where {
         uType, realuType, tType, fT, pT,
     }
-    @unpack mu, c, b, nu, alpha, eta = coeffs
-    @unpack p, U, U_, L, L_, F, Dmin, tf, lambdas = cache
+    (; mu, c, b, nu, alpha, eta) = coeffs
+    (; p, U, U_, L, L_, F, Dmin, tf, lambdas) = cache
 
     f = cache.odef
     initial_extrap = cache.initial_extrap

@@ -17,7 +17,6 @@ module IRKGaussLegendre
         ReturnCode, remake, solve, successful_retcode
     using SciMLLogging: AbstractVerbosityPreset, Standard, @SciMLMessage
     import LinearAlgebra
-    using Parameters: @unpack
     using PrecompileTools: @compile_workload, @setup_workload
     using RecursiveArrayTools: DiffEqArray
     using SIMD: Vec, vload

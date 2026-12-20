@@ -15,8 +15,8 @@ function IRKGLstep_SIMD_fixed!(
     ) where {
         uType, tType, realuType, floatT, fType, pType, s_, dim_,
     }
-    @unpack mu, c, b, nu = coeffs
-    @unpack p, U, U_, L, F, Dmin, tf = cache
+    (; mu, c, b, nu) = coeffs
+    (; p, U, U_, L, F, Dmin, tf) = cache
 
     f = cache.odef
     initial_extrap = cache.initial_extrap
@@ -160,8 +160,8 @@ function IRKNGLstep_SIMD_fixed_2nd!(
     ) where {
         uType, tType, realuType, floatT, fType, pType, s_, dim_,
     }
-    @unpack mu, c, b, nu, eta = coeffs
-    @unpack p, U, U_, L, F, Dmin, tf = cache
+    (; mu, c, b, nu, eta) = coeffs
+    (; p, U, U_, L, F, Dmin, tf) = cache
 
     f = cache.odef
     initial_extrap = cache.initial_extrap

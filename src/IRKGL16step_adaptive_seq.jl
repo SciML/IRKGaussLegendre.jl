@@ -13,8 +13,8 @@ function IRKstep_adaptive!(
     ) where {
         uType, realuType, tType, fT, pT,
     }
-    @unpack mu, c, b, nu, alpha, X, Y, Z = coeffs
-    @unpack p, abstol, reltol, U, U_, L, L_, F, Dmin, tf, lambdas = cache
+    (; mu, c, b, nu, alpha, X, Y, Z) = coeffs
+    (; p, abstol, reltol, U, U_, L, L_, F, Dmin, tf, lambdas) = cache
 
     f = cache.odef
     initial_extrapolation = cache.initial_extrap
@@ -242,8 +242,8 @@ function IRKNGLstep_adaptive_2nd!(
     ) where {
         uType, realuType, tType, fT, pT,
     }
-    @unpack mu, c, b, nu, alpha, X, Y, Z, eta = coeffs
-    @unpack p, abstol, reltol, U, U_, L, L_, F, Dmin, tf, lambdas = cache
+    (; mu, c, b, nu, alpha, X, Y, Z, eta) = coeffs
+    (; p, abstol, reltol, U, U_, L, L_, F, Dmin, tf, lambdas) = cache
 
     f = cache.odef
     initial_extrap = cache.initial_extrap
