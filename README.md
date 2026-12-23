@@ -1,6 +1,6 @@
 # IRKGaussLegendre.jl
 
-[![Build Status](https://github.com/SciML/IRKGaussLegendre.jl/workflows/CI/badge.svg)](https://github.com/SciML/IRKGaussLegendre.jl/actions?query=workflow%3ACI)
+[![Build Status](https://github.com/SciML/IRKGaussLegendre.jl/actions/workflows/Tests.yml/badge.svg)](https://github.com/SciML/IRKGaussLegendre.jl/actions/workflows/Tests.yml)
 
 
 IRKGaussLegendre.jl provides an efficient Julia implementation of a 16th-order implicit Runge–Kutta method based on 8-stage Gauss–Legendre collocation.
