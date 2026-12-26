@@ -48,6 +48,27 @@ module IRKGaussLegendre
     include("./hybrid/IRKGL16step_fixed_HYBR.jl")
     include("./hybrid/IRKGL16step_adaptive_HYBR.jl")
 
+    # Untyped lookup tables prevent inference from pulling unused step variants
+    # (e.g., adaptive during a fixed-step solve) into `__solve`; `_irk_integrate!`
+    # still specializes on the selected concrete step function type.
+    const _SIMD_STEP_FUNCS = Any[
+        IRKGLstep_SIMD_fixed!,          # adaptive=false, second_order_ode=false, fseq=false
+        IRKGLstep_HYBR_fixed!,          # adaptive=false, second_order_ode=false, fseq=true
+        IRKNGLstep_SIMD_fixed_2nd!,     # adaptive=false, second_order_ode=true,  fseq=false
+        IRKNGLstep_HYBR_fixed_2nd!,     # adaptive=false, second_order_ode=true,  fseq=true
+        IRKstep_SIMD_adaptive!,         # adaptive=true,  second_order_ode=false, fseq=false
+        IRKstep_HYBR_adaptive!,         # adaptive=true,  second_order_ode=false, fseq=true
+        IRKNGLstep_SIMD_adaptive_2nd!,  # adaptive=true,  second_order_ode=true,  fseq=false
+        IRKNGLstep_HYBR_adaptive_2nd!,  # adaptive=true,  second_order_ode=true,  fseq=true
+    ]
+
+    const _SEQ_STEP_FUNCS = Any[
+        IRKstep_fixed!,                 # adaptive=false, second_order_ode=false
+        IRKNGLstep_fixed_2nd!,          # adaptive=false, second_order_ode=true
+        IRKstep_adaptive!,              # adaptive=true,  second_order_ode=false
+        IRKNGLstep_adaptive_2nd!,       # adaptive=true,  second_order_ode=true
+    ]
+
     SciMLBase.allows_arbitrary_number_types(::IRKAlgorithm) = true
     SciMLBase.isautodifferentiable(::IRKAlgorithm) = true
     SciMLBase.forwarddiffs_model(::IRKAlgorithm) = false
