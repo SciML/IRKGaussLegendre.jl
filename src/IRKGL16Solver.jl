@@ -232,12 +232,6 @@ function SciMLBase.__solve(
     verbose = normalize_verbose(verbose)
 
     stats = SciMLBase.DEStats(0)
-    #stats = DiffEqBase.DEStats(0)
-    stats.nf = 0
-    stats.nf2 = 0
-    stats.nfpiter = 0
-    stats.naccept = 0
-    stats.nreject = 0
 
     (; u0, tspan, p) = prob
 
