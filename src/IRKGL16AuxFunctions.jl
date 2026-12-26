@@ -2,7 +2,6 @@
 #   Auxiliarfunctions.jl file:
 #       ErrorEst:
 #       MyNorm
-#       Rdigits
 
 function ErrorEst(U, F, dt, alpha, abstol, reltol)
     uiType = eltype(U[1])
@@ -83,10 +82,4 @@ function MyNorm(u, abstol, reltol)
     norm = sqrt(norm / (length(u)))
 
     return (real(norm))
-end
-
-function Rdigits(x, r::Integer)
-    mx = r * x
-    mxx = mx + x
-    return (mxx - mx)
 end
