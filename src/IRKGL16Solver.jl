@@ -192,6 +192,422 @@ function IRKGL16(;
     }()
 end
 
+function _fill_tableau_interp!(X, Y, X2, Y2, mu, c, s, ::Type{tType}) where {tType}
+    @inbounds for i in 1:s
+        X[i] = -c[s - i + 1]
+    end
+    @inbounds X[s + 1] = zero(tType)
+
+    @inbounds for j in 1:s, i in 1:s
+        Y[i, j] = mu[i, j]
+    end
+    @inbounds for i in 1:s
+        Y[i, s + 1] = zero(tType)
+    end
+
+    @inbounds X2[1] = zero(tType)
+    @inbounds for i in 1:s
+        X2[i + 1] = c[i]
+    end
+
+    @inbounds for i in 1:s
+        Y2[i, 1] = zero(tType)
+    end
+    @inbounds for j in 1:s, i in 1:s
+        Y2[i, j + 1] = mu[j, i]
+    end
+    return nothing
+end
+
+function _compute_save_times(saveat, t0::tType, tf::tType) where {tType}
+    return if saveat isa Number
+        if tf > t0
+            return sort(union(collect(t0:saveat:tf), tf))
+        else
+            return sort(union(collect(tf:saveat:t0), t0), rev = true)
+        end
+    elseif saveat isa AbstractVector
+        if tf > t0
+            return sort(union(t0, saveat, tf))  # include t0 and tf to ensure full span
+        else
+            return sort(union(tf, saveat, t0), rev = true)
+        end
+    else
+        error("Unsupported saveat format")
+    end
+end
+
+function _interp_saveat_seq!(
+        tt, uu, ux, uj_, tj_, tj1, dts2, signdt, save_times, next_save_index,
+        X2, Y2, Z2, kappa, L, indices, s
+    )
+    while signdt * (tj1 - save_times[next_save_index]) > 0
+        theta = abs((save_times[next_save_index] - tj_) / dts2)
+        Z2[1] = theta
+        kappa .= PolInterp(X2, Y2, Z2)
+        for k in indices
+            dUik = kappa[1] * L[1][k]
+            for js in 2:s
+                dUik = muladd(kappa[js], L[js][k], dUik)
+            end
+            ux[k] = uj_[k] + dUik
+        end
+        push!(tt, save_times[next_save_index])
+        push!(uu, copy(ux))
+        next_save_index += 1
+    end
+    return next_save_index
+end
+
+function _interp_saveat_simd!(
+        tt, uu, ux, uj_, tj_, tj1, dts2, signdt, save_times, next_save_index,
+        X2, Y2, Z2, kappa_, L, indices, ::Val{s}, ::Type{floatType}
+    ) where {s, floatType}
+    while signdt * (tj1 - save_times[next_save_index]) > 0
+        theta = abs((save_times[next_save_index] - tj_) / dts2)
+        Z2[1] = theta
+        kappa_ .= PolInterp(X2, Y2, Z2)
+        kappa = vload(Vec{s, floatType}, kappa_, 1)
+        for k in indices
+            Lk = L[k]
+            ux[k] = uj_[k] + sum(Lk * kappa)
+        end
+        push!(tt, save_times[next_save_index])
+        push!(uu, copy(ux))
+        next_save_index += 1
+    end
+    return next_save_index
+end
+
+function _build_dense_interp(
+        tt, uu, hh, Ls, X2, Y2, dense_c, dense_b, dense_eta, s,
+        ::Type{tType}, second_order_ode::Bool, len_u::Int
+    ) where {tType}
+    XD = copy(dense_c)
+    YD = zeros(tType, s, s)
+    @inbounds for i in 1:s
+        YD[i, i] = inv(dense_b[i])
+    end
+    if second_order_ode
+        X3 = Vector{tType}(undef, s + 2)
+        @inbounds X3[1] = zero(tType)
+        @inbounds for i in 1:s
+            X3[i + 1] = dense_c[i]
+        end
+        @inbounds X3[s + 2] = one(tType)
+
+        Y3 = Matrix{tType}(undef, s, s + 2)
+        @inbounds for i in 1:s
+            Y3[i, 1] = zero(tType)
+        end
+        @inbounds for j in 1:s, i in 1:s
+            Y3[i, j + 1] = dense_eta[j, i]
+        end
+        @inbounds for i in 1:s
+            Y3[i, s + 2] = one(tType) - dense_c[i]
+        end
+    else
+        X3 = tType[]
+        Y3 = zeros(tType, s, 0)
+    end
+    return IRKGLInterpolation(
+        tt, uu, hh, Ls, copy(X2), copy(Y2), X3, Y3, XD, YD,
+        second_order_ode ? div(len_u, 2) : 0
+    )
+end
+
+function _irk_integrate!(
+        step_fun::SF, prob, alg, u0::uType, t0::tType, tf::tType,
+        signdt, dts, stats, coeffs, cache,
+        dense_c, dense_b, dense_eta, X2, Y2, Z2, kappa_buf,
+        ::Val{s}, ::Val{use_simd}, ::Val{second_order_ode},
+        save_everystep::Bool, saveat, dense::Bool, verbose
+    ) where {SF, uType, tType, s, use_simd, second_order_ode}
+    has_saveat = saveat !== nothing
+    if has_saveat
+        save_everystep = false
+        save_times = _compute_save_times(saveat, t0, tf)
+    else
+        save_times = tType[]
+    end
+    next_save_index = 2  # start saving after t0
+
+    dense = dense && save_everystep
+    hh = tType[]
+    Ls = Matrix{eltype(u0)}[]
+
+    #   initialization output variables
+    uu = uType[]
+    tt = tType[]
+
+    push!(uu, copy(u0))
+    push!(tt, t0)
+
+    tj = [t0, zero(t0)]
+    uj = copy(u0)
+    ej = zero(u0)
+    ux = copy(u0)  # to compute saveat
+    indices = eachindex(uj)
+    uj_ = copy(uj)
+    tj_ = tj[1]
+
+    cont = true
+    error_warn = 0
+    step_retcode = true
+    L = cache.L
+    floatType = eltype(u0)
+
+    while cont
+        tj_ = tj[1]
+
+        if has_saveat
+            uj_ .= uj
+        end
+
+        cache.step_number[] += 1
+        step_retcode = step_fun(
+            tj,
+            uj,
+            ej,
+            dts,
+            stats,
+            coeffs,
+            cache
+        )
+
+        if !step_retcode
+            error_warn = 1
+            cont = false
+            break
+        end
+
+        if dense
+            push!(hh, dts[2] * dts[3])
+            _store_step_L!(Ls, L, indices, s, use_simd)
+        end
+
+        if tj[1] == tf
+            cont = false
+            break
+        end
+
+        if save_everystep
+            push!(tt, tj[1])
+            push!(uu, copy(uj))
+        elseif has_saveat
+            if use_simd
+                next_save_index = _interp_saveat_simd!(
+                    tt, uu, ux, uj_, tj_, tj[1], dts[2], signdt, save_times, next_save_index,
+                    X2, Y2, Z2, kappa_buf, L, indices, Val(s), floatType
+                )
+            else
+                next_save_index = _interp_saveat_seq!(
+                    tt, uu, ux, uj_, tj_, tj[1], dts[2], signdt, save_times, next_save_index,
+                    X2, Y2, Z2, kappa_buf, L, indices, s
+                )
+            end
+            if tj[1] == save_times[next_save_index]
+                push!(tt, tj[1])
+                push!(uu, copy(uj))
+                next_save_index += 1
+            end
+        end
+    end
+
+    stats.naccept = cache.step_number[]
+
+    if error_warn != 0
+        @SciMLMessage("Error during the integration warn=$error_warn", verbose, :max_iters)
+        return SciMLBase.build_solution(
+            prob, alg, tt, uu, stats = stats, retcode = ReturnCode.Failure
+        )
+    end
+
+    if has_saveat
+        if use_simd
+            _interp_saveat_simd!(
+                tt, uu, ux, uj_, tj_, tj[1], dts[2], signdt, save_times, next_save_index,
+                X2, Y2, Z2, kappa_buf, L, indices, Val(s), floatType
+            )
+        else
+            _interp_saveat_seq!(
+                tt, uu, ux, uj_, tj_, tj[1], dts[2], signdt, save_times, next_save_index,
+                X2, Y2, Z2, kappa_buf, L, indices, s
+            )
+        end
+    end
+
+    push!(uu, copy(uj))
+    push!(tt, tj[1])
+
+    if dense
+        interp = _build_dense_interp(
+            tt, uu, hh, Ls, X2, Y2, dense_c, dense_b, dense_eta, s,
+            tType, second_order_ode, length(u0)
+        )
+        return SciMLBase.build_solution(
+            prob, alg, tt, uu, stats = stats, retcode = ReturnCode.Success,
+            dense = true, interp = interp
+        )
+    else
+        return SciMLBase.build_solution(
+            prob, alg, tt, uu, stats = stats, retcode = ReturnCode.Success
+        )
+    end
+end
+
+function _solve_simd!(
+        prob, alg::IRKGL16{s, second_order_ode, simd, fseq, maxtrials, initial_extrapolation},
+        f::fT, u0::uType, t0::tType, tf::tType, dtprev, signdt, dts, abstol, reltol,
+        Dmin, step_number, length_u, length_q, maxiters, save_everystep, saveat,
+        dense, adaptive::Bool, verbose, stats
+    ) where {s, second_order_ode, simd, fseq, maxtrials, initial_extrapolation, fT, uType, tType}
+    floatType = eltype(u0)
+    coeffs_base = tcoeffs{tType}(
+        zeros(s, s), zeros(s), zeros(s), zeros(s, s),
+        zeros(s), zeros(s + 1), zeros(s, s + 1), zeros(s),
+        zeros(s), zeros(s + 1), zeros(s, s + 1), zeros(1),
+        zeros(s, s)
+    )
+    mu_ = coeffs_base.mu
+    c_ = coeffs_base.c
+    b_ = coeffs_base.b
+    nu_ = coeffs_base.nu
+    alpha_ = coeffs_base.alpha
+    X = coeffs_base.X
+    Y = coeffs_base.Y
+    Z = coeffs_base.Z
+    kappa_ = coeffs_base.kappa
+    X2 = coeffs_base.X2
+    Y2 = coeffs_base.Y2
+    Z2 = coeffs_base.Z2
+    eta_ = coeffs_base.eta
+
+    EstimateCoeffs!(s, alpha_, tType)
+    GaussLegendreCoefficients!(s, mu_, c_, b_, eta_, tType)
+    _fill_tableau_interp!(X, Y, X2, Y2, mu_, c_, s, tType)
+    Z .= c_
+    if dtprev != 0
+        nu_ .= -(PolInterp(X, Y, Z))'
+    end
+
+    dims = size(u0)
+    c = vload(Vec{s, floatType}, c_, 1)
+    b = vload(Vec{s, floatType}, b_, 1)
+    nu = VecArray{s, floatType, 2}(nu_)
+    mu = VecArray{s, floatType, 2}(mu_)
+    alpha = vload(Vec{s, floatType}, alpha_, 1)
+    kappa = vload(Vec{s, floatType}, kappa_, 1)
+    eta = VecArray{s, floatType, 2}(eta_)
+
+    nd = length(dims) + 1
+    U = VecArray{s, Float64, nd}(zeros(Float64, s, dims...))
+    U_ = VecArray{s, Float64, nd}(zeros(Float64, s, dims...))
+    L = VecArray{s, Float64, nd}(zeros(Float64, s, dims...))
+    L_ = VecArray{s, Float64, nd}(zeros(Float64, s, dims...))
+    F = VecArray{s, Float64, nd}(zeros(Float64, s, dims...))
+
+    coeffs = tcoeffs_SIMD(
+        b, c, mu, nu, alpha, X, Y, Z, nu_, kappa, kappa_, X2, Y2, Z2, eta
+    )
+
+    cache = IRKGL_SIMD_Cache(
+        f, prob.p, abstol, reltol,
+        U, U_, L, L_, F,
+        Dmin, maxiters, maxtrials, step_number,
+        initial_extrapolation, length_u, length_q, tf,
+        fill(zero(tType), 2),
+        verbose
+    )
+
+    step_idx = 1 + (fseq ? 1 : 0) + (second_order_ode ? 2 : 0) + (adaptive ? 4 : 0)
+    # Single lookup through `_SIMD_STEP_FUNCS` keeps Julia from inferring the
+    # unused step variants for this call's concrete cache and RHS types; inside
+    # `_irk_integrate!`, `step_fun::SF` is fully specialized.
+    return _irk_integrate!(
+        _SIMD_STEP_FUNCS[step_idx], prob, alg, u0, t0, tf, signdt, dts, stats, coeffs, cache,
+        c_, b_, eta_, X2, Y2, Z2, kappa_, Val(s), Val(true), Val(second_order_ode),
+        save_everystep, saveat, dense, verbose
+    )
+end
+
+function _solve_seq!(
+        prob, alg::IRKGL16{s, second_order_ode, simd, fseq, maxtrials, initial_extrapolation},
+        f::fT, u0::uType, t0::tType, tf::tType, dtprev, signdt, dts, abstol, reltol,
+        Dmin, step_number, length_u, length_q, maxiters, save_everystep, saveat,
+        dense, adaptive::Bool, verbose, stats
+    ) where {s, second_order_ode, simd, fseq, maxtrials, initial_extrapolation, fT, uType, tType}
+    coeffs = tcoeffs{tType}(
+        zeros(s, s), zeros(s), zeros(s),
+        zeros(s, s), zeros(s), zeros(s + 1), zeros(s, s + 1), zeros(s),
+        zeros(s), zeros(s + 1), zeros(s, s + 1), zeros(1),
+        zeros(s, s)
+    )
+
+    (; mu, c, b, nu, alpha, X, Y, Z, kappa, X2, Y2, Z2, eta) = coeffs
+    EstimateCoeffs!(s, alpha, tType)
+    GaussLegendreCoefficients!(s, mu, c, b, eta, tType)
+    _fill_tableau_interp!(X, Y, X2, Y2, mu, c, s, tType)
+    Z .= c
+    if dtprev != 0
+        nu .= -(PolInterp(X, Y, Z))'
+    end
+
+    U = Array{uType}(undef, s)
+    U_ = Array{uType}(undef, s)
+    L = Array{uType}(undef, s)
+    L_ = Array{uType}(undef, s)
+    F = Array{uType}(undef, s)
+    for i in 1:s
+        U[i] = zero(u0)
+        U_[i] = zero(u0)
+        L[i] = zero(u0)
+        L_[i] = zero(u0)
+        F[i] = zero(u0)
+    end
+
+    cache = tcache(
+        f,
+        prob.p,
+        abstol,
+        reltol,
+        U,
+        U_,
+        L,
+        L_,
+        F,
+        Dmin,
+        maxiters,
+        maxtrials,
+        step_number,
+        initial_extrapolation,
+        length_u,
+        length_q,
+        tf,
+        fill(zero(tType), 2),
+        verbose
+    )
+
+    step_idx = 1 + (second_order_ode ? 1 : 0) + (adaptive ? 2 : 0)
+    return _irk_integrate!(
+        _SEQ_STEP_FUNCS[step_idx], prob, alg, u0, t0, tf, signdt, dts, stats, coeffs, cache,
+        c, b, eta, X2, Y2, Z2, kappa, Val(s), Val(false), Val(second_order_ode),
+        save_everystep, saveat, dense, verbose
+    )
+end
+
+function _initial_dt(f::fT, u0, p, t0, abstol, reltol, ::Type{tType}) where {fT, tType}
+    d0 = MyNorm(u0, abstol, reltol)
+    du0 = similar(u0)
+    f(du0, u0, p, t0)
+    d1 = MyNorm(du0, abstol, reltol)
+    if d0 < 1.0e-5 || d1 < 1.0e-5
+        return convert(tType, 1.0e-6)
+    else
+        return convert(tType, 0.01 * (d0 / d1))
+    end
+end
+
 function SciMLBase.__solve(
         prob::SciMLBase.AbstractODEProblem{
             uType,
@@ -255,76 +671,16 @@ function SciMLBase.__solve(
     tf = prob.tspan[2]
 
     tType = eltype(tspanType)
-    realuType = typeof(real(u0))
-    floatType = eltype(u0)
     # The SIMD code paths only apply to Float32/Float64 state; for any other
     # element type (e.g. BigFloat) we fall back to the generic implementation,
-    # regardless of the `simd` algorithm option. Compute the predicate once and
-    # reuse it so cache construction and saveat interpolation stay consistent.
+    # regardless of the `simd` algorithm option.
     use_simd = simd && eltype(u0) <: Union{Float32, Float64}
-
-    step_fun::Function = empty
-
-    if use_simd
-        if !adaptive
-            if !second_order_ode
-                if !fseq
-                    step_fun = IRKGLstep_SIMD_fixed!
-                else
-                    step_fun = IRKGLstep_HYBR_fixed!
-                end
-            else
-                if !fseq
-                    step_fun = IRKNGLstep_SIMD_fixed_2nd!
-                else
-                    step_fun = IRKNGLstep_HYBR_fixed_2nd!
-                end
-            end
-        else
-            if !second_order_ode
-                if !fseq
-                    step_fun = IRKstep_SIMD_adaptive!
-                else
-                    step_fun = IRKstep_HYBR_adaptive!
-                end
-            else
-                if !fseq
-                    step_fun = IRKNGLstep_SIMD_adaptive_2nd!
-                else
-                    step_fun = IRKNGLstep_HYBR_adaptive_2nd!
-                end
-            end
-        end
-
-    else
-        if adaptive
-            if !second_order_ode
-                step_fun = IRKstep_adaptive!
-            else
-                step_fun = IRKNGLstep_adaptive_2nd!
-            end
-        else
-            if !second_order_ode
-                step_fun = IRKstep_fixed!
-            else
-                step_fun = IRKNGLstep_fixed_2nd!
-            end
-        end
-    end
 
     abstol = convert(tType, abstol)
     reltol = convert(tType, reltol)
 
     if (dt == 0)
-        d0 = MyNorm(u0, abstol, reltol)
-        du0 = similar(u0)
-        f(du0, u0, p, t0)
-        d1 = MyNorm(du0, abstol, reltol)
-        if (d0 < 1.0e-5 || d1 < 1.0e-5)
-            dt = convert(tType, 1.0e-6)
-        else
-            dt = convert(tType, 0.01 * (d0 / d1))
-        end
+        dt = _initial_dt(f, u0, p, t0, abstol, reltol, tType)
     end
 
     dt = min(abs(dt), abs(tf - t0))
@@ -338,343 +694,23 @@ function SciMLBase.__solve(
     end
 
     dts = [dt, dtprev, signdt]
-    sdt = signdt * dt
-
-    #   Memory preallocation (IRKL_Cache)
 
     Dmin = similar(real(u0))
     step_number = Ref{Int}(0)
     length_u = length(u0)
     length_q = div(length_u, 2)
-    # Backing buffer for SIMD `saveat` interpolation; only populated on the
-    # `use_simd` path, but bound on every path so it is always defined.
-    kappa_ = floatType[]
 
     if use_simd
-        coeffs = tcoeffs{tType}(
-            zeros(s, s), zeros(s), zeros(s), zeros(s, s),
-            zeros(s), zeros(s + 1), zeros(s, s + 1), zeros(s),
-            zeros(s), zeros(s + 1), zeros(s, s + 1), zeros(1),
-            zeros(s, s)
+        return _solve_simd!(
+            prob, alg, f, u0, t0, tf, dtprev, signdt, dts, abstol, reltol,
+            Dmin, step_number, length_u, length_q, maxiters, save_everystep, saveat,
+            dense, adaptive, verbose, stats
         )
-        mu_ = coeffs.mu
-        c_ = coeffs.c
-        b_ = coeffs.b
-        nu_ = coeffs.nu
-        alpha_ = coeffs.alpha
-        X = coeffs.X
-        Y = coeffs.Y
-        Z = coeffs.Z
-        kappa_ = coeffs.kappa
-        X2 = coeffs.X2
-        Y2 = coeffs.Y2
-        Z2 = coeffs.Z2
-        eta_ = coeffs.eta
-
-        EstimateCoeffs!(s, alpha_, tType)
-
-        GaussLegendreCoefficients!(s, mu_, c_, b_, eta_, tType)
-        X .= vcat(-c_[end:-1:1], [0])
-        Y .= hcat(mu_, zeros(tType, s))
-        Z .= c_
-        if dtprev == 0
-            nu_ .= zeros(tType, s, s)
-        else
-            nu_ .= -(PolInterp(X, Y, Z))'
-        end
-
-        # Inteporlation
-        X2 .= vcat([zero(tType)], c_[1:1:end])
-        Y2 .= hcat(zeros(tType, s), mu_')
-
-        dense_c = c_
-        dense_b = b_
-        dense_eta = eta_
-
-        dims = size(u0)
-
-        c = vload(Vec{s, floatType}, c_, 1)
-        b = vload(Vec{s, floatType}, b_, 1)
-        nu = VecArray{s, floatType, 2}(nu_)
-        mu = VecArray{s, floatType, 2}(mu_)
-        alpha = vload(Vec{s, floatType}, alpha_, 1)
-        kappa = vload(Vec{s, floatType}, kappa_, 1)
-        eta = VecArray{s, floatType, 2}(eta_)
-
-        zz = zeros(Float64, s, dims...)
-        U = VecArray{s, Float64, length(dims) + 1}(zz)
-        U_ = deepcopy(U)
-        L = deepcopy(U)
-        L_ = deepcopy(U)
-        F = deepcopy(U)
-
-        coeffs = tcoeffs_SIMD(
-            b, c, mu, nu, alpha, X, Y, Z, nu_, kappa, kappa_, X2, Y2, Z2, eta
-        )
-
-        cache = IRKGL_SIMD_Cache(
-            f, p, abstol, reltol,
-            U, U_, L, L_, F,
-            Dmin, maxiters, maxtrials, step_number,
-            initial_extrapolation, length_u, length_q, tf,
-            fill(zero(tType), 2),
-            verbose
-        )
-
     else
-        coeffs = tcoeffs{tType}(
-            zeros(s, s), zeros(s), zeros(s),
-            zeros(s, s), zeros(s), zeros(s + 1), zeros(s, s + 1), zeros(s),
-            zeros(s), zeros(s + 1), zeros(s, s + 1), zeros(1),
-            zeros(s, s)
-        )
-
-        (; mu, c, b, nu, alpha, X, Y, Z, kappa, X2, Y2, Z2, eta) = coeffs
-        EstimateCoeffs!(s, alpha, tType)
-
-        GaussLegendreCoefficients!(s, mu, c, b, eta, tType)
-        X .= vcat(-c[end:-1:1], [0])
-        Y .= hcat(mu, zeros(tType, s))
-        Z .= c
-        if dtprev == 0
-            nu .= zeros(tType, s, s)
-        else
-            nu .= -(PolInterp(X, Y, Z))'
-        end
-
-        # Inteporlation
-        X2 .= vcat([zero(tType)], c[1:1:end])
-        Y2 .= hcat(zeros(tType, s), mu')
-
-        dense_c = c
-        dense_b = b
-        dense_eta = eta
-
-        U = Array{uType}(undef, s)
-        U_ = Array{uType}(undef, s)
-        L = Array{uType}(undef, s)
-        L_ = Array{uType}(undef, s)
-        F = Array{uType}(undef, s)
-        for i in 1:s
-            U[i] = zero(u0)
-            U_[i] = zero(u0)
-            L[i] = zero(u0)
-            L_[i] = zero(u0)
-            F[i] = zero(u0)
-        end
-
-        cache = tcache(
-            f,
-            p,
-            abstol,
-            reltol,
-            U,
-            U_,
-            L,
-            L_,
-            F,
-            Dmin,
-            maxiters,
-            maxtrials,
-            step_number,
-            initial_extrapolation,
-            length_u,
-            length_q,
-            tf,
-            fill(zero(tType), 2),
-            verbose
+        return _solve_seq!(
+            prob, alg, f, u0, t0, tf, dtprev, signdt, dts, abstol, reltol,
+            Dmin, step_number, length_u, length_q, maxiters, save_everystep, saveat,
+            dense, adaptive, verbose, stats
         )
     end
-
-    #if saveat !== nothing
-    #    error("saveat is not currently supported in this algorithm.")
-    #end
-    # Define save times
-    save_times = [0]
-    next_save_index = 2  # start saving after t0
-    if saveat != nothing
-        if isa(saveat, Number)
-            save_everystep = false
-            if tf > t0
-                save_times = sort(union(collect(t0:saveat:tf), tf))
-            else
-                save_times = sort(union(collect(tf:saveat:t0), t0), rev = true)
-            end
-        elseif isa(saveat, AbstractVector)
-            save_everystep = false
-            if tf > t0
-                save_times = sort(union(t0, saveat, tf))  # include t0 and tf to ensure full span
-            else
-                save_times = sort(union(tf, saveat, t0), rev = true)
-            end
-        else
-            error("Unsupported saveat format")
-        end
-    end
-
-    dense = dense && save_everystep
-    hh = tType[]
-    Ls = Matrix{eltype(u0)}[]
-
-    #   initialization output variables
-    uu = uType[]
-    tt = tType[]
-
-    push!(uu, copy(u0))
-    push!(tt, t0)
-
-    tj = [t0, zero(t0)]
-    uj = copy(u0)
-    ej = zero(u0)
-    ux = copy(u0)  # to compute saveat
-    indices = eachindex(uj)
-    uj_ = copy(uj)
-    tj_ = tj[1]
-
-    cont = true
-    error_warn = 0
-
-    step_retcode = true
-
-    while cont
-        tj_ = tj[1]
-
-        if saveat != nothing
-            uj_ .= uj
-        end
-
-        step_number[] += 1
-        step_retcode = step_fun(
-            tj,
-            uj,
-            ej,
-            dts,
-            stats,
-            coeffs,
-            cache
-        )
-
-        if !step_retcode
-            error_warn = 1
-            cont = false
-            break
-        end
-
-        if dense
-            push!(hh, dts[2] * dts[3])
-            _store_step_L!(Ls, L, indices, s, use_simd)
-        end
-
-        if tj[1] == tf
-            cont = false
-            break
-        end
-
-        if save_everystep
-            push!(tt, tj[1])
-            push!(uu, copy(uj))
-        elseif saveat != nothing
-            while signdt * (tj[1] - save_times[next_save_index]) > 0
-                #interpolation
-                theta = abs((save_times[next_save_index] - tj_) / dts[2])
-                Z2 .= [theta]
-
-                if !use_simd
-                    kappa .= (PolInterp(X2, Y2, Z2))
-                    for k in indices
-                        dUik = kappa[1] * L[1][k]
-                        for js in 2:s
-                            dUik = muladd(kappa[js], L[js][k], dUik)
-                        end
-                        ux[k] = uj_[k] + dUik
-                    end
-                else
-                    kappa_ .= (PolInterp(X2, Y2, Z2))
-                    kappa = vload(Vec{s, floatType}, kappa_, 1)
-                    for k in indices
-                        Lk = L[k]
-                        ux[k] = uj_[k] + sum(Lk * kappa)
-                    end
-                end
-
-                push!(tt, save_times[next_save_index])
-                push!(uu, copy(ux))
-                next_save_index += 1
-            end
-            if tj[1] == save_times[next_save_index]
-                push!(tt, tj[1])
-                push!(uu, copy(uj))
-                next_save_index += 1
-            end
-        end
-    end
-
-    stats.naccept = step_number[]
-
-    if error_warn != 0
-        @SciMLMessage("Error during the integration warn=$error_warn", verbose, :max_iters)
-        sol = SciMLBase.build_solution(
-            prob, alg, tt, uu, stats = stats, retcode = ReturnCode.Failure
-        )
-
-    else
-        if saveat != nothing
-            while signdt * (tj[1] - save_times[next_save_index]) > 0
-                #interpolation
-                theta = abs((save_times[next_save_index] - tj_) / dts[2])
-                Z2 .= [theta]
-
-                if !use_simd
-                    kappa .= (PolInterp(X2, Y2, Z2))
-                    for k in indices
-                        dUik = kappa[1] * L[1][k]
-                        for js in 2:s
-                            dUik = muladd(kappa[js], L[js][k], dUik)
-                        end
-                        ux[k] = uj_[k] + dUik
-                    end
-                else
-                    kappa_ .= (PolInterp(X2, Y2, Z2))
-                    kappa = vload(Vec{s, floatType}, kappa_, 1)
-                    for k in indices
-                        Lk = L[k]
-                        ux[k] = uj_[k] + sum(Lk * kappa)
-                    end
-                end
-
-                push!(tt, save_times[next_save_index])
-                push!(uu, copy(ux))
-                next_save_index += 1
-            end
-        end
-
-        push!(uu, copy(uj))
-        push!(tt, tj[1])
-
-        if dense
-            XD = copy(dense_c)
-            YD = LinearAlgebra.diagm(0 => inv.(dense_b))
-            if second_order_ode
-                X3 = vcat(zero(tType), dense_c, one(tType))
-                Y3 = hcat(zeros(tType, s), dense_eta', one(tType) .- dense_c)
-            else
-                X3 = tType[]
-                Y3 = zeros(tType, s, 0)
-            end
-            interp = IRKGLInterpolation(
-                tt, uu, hh, Ls, copy(X2), copy(Y2), X3, Y3, XD, YD,
-                second_order_ode ? div(length(u0), 2) : 0
-            )
-            sol = SciMLBase.build_solution(
-                prob, alg, tt, uu, stats = stats, retcode = ReturnCode.Success,
-                dense = true, interp = interp
-            )
-        else
-            sol = SciMLBase.build_solution(
-                prob, alg, tt, uu, stats = stats, retcode = ReturnCode.Success
-            )
-        end
-    end
-
-    return (sol)
 end
