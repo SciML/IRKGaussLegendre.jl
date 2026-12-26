@@ -329,7 +329,6 @@ function SciMLBase.__solve(
 
     dt = min(abs(dt), abs(tf - t0))
     signdt = sign(tspan[2] - tspan[1])
-    dts = Array{tType}(undef, 1)
 
     if !adaptive
         dtprev = dt
