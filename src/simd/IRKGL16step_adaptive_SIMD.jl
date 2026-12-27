@@ -65,7 +65,7 @@ function IRKstep_SIMD_adaptive!(
                 for is in 1:s
                     Z[is] = gamma * c[is]
                 end
-                nu_ .= -(PolInterp(X, Y, Z))'
+                _extrapolation_coefficients!(nu_, X, Y, Z)
                 nu = VecArray{s, realuiType, 2}(nu_)
             end
 
@@ -275,14 +275,14 @@ function IRKNGLstep_SIMD_adaptive_2nd!(
         if (dt != dtprev)
             #ExtrapolationCoefficients!(nu, mu, c,  sdt, signdt*dtprev, realuiType)
             if dtprev == 0
-                nu_ .= zeros(realuiType, s, s)
+                fill!(nu_, zero(eltype(nu_)))
             else
                 gamma = sdt / (signdt * dtprev)
                 #@. Z = gamma*c
                 for is in 1:s
                     Z[is] = gamma * c[is]
                 end
-                nu_ .= -(PolInterp(X, Y, Z))'
+                _extrapolation_coefficients!(nu_, X, Y, Z)
             end
 
             nu = VecArray{s, realuiType, 2}(nu_)

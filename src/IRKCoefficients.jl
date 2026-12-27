@@ -100,6 +100,12 @@ function PolInterp!(
     return pz
 end
 
+function _extrapolation_coefficients!(nu, X, Y, Z)
+    PolInterp!(adjoint(nu), X, Y, Z)
+    nu .= .-nu
+    return nothing
+end
+
 """
     PolInterpDer(X, Y, Z)
 

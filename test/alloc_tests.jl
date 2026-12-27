@@ -1,7 +1,7 @@
 using IRKGaussLegendre
 using IRKGaussLegendre: IRKstep_fixed!, IRKstep_adaptive!, tcoeffs, tcache,
     GaussLegendreCoefficients!, EstimateCoeffs!, PolInterp!, MyNorm,
-    IRKGL16
+    IRKGL16, _extrapolation_coefficients!, _fill_tableau_interp!
 using DiffEqBase: DEVerbosity
 using SciMLBase
 using SciMLLogging
@@ -88,6 +88,20 @@ mynorm_alloc(u, abstol, reltol) = @allocated MyNorm(u, abstol, reltol)
         @test alloc == 0
     end
 
+    @testset "Extrapolation coefficients" begin
+        X = [0.0, 1.0]
+        Y = [1.0 3.0; 2.0 6.0]
+        Z = [0.25, 0.75]
+        nu = zeros(2, 2)
+        _extrapolation_coefficients!(nu, X, Y, Z)
+        @test nu == [-1.5 -3.0; -2.5 -5.0]
+
+        empty_nu = zeros(0, 0)
+        _extrapolation_coefficients!(empty_nu, X, zeros(0, 2), Float64[])
+        @test isempty(empty_nu)
+        @test_throws ErrorException _extrapolation_coefficients!(nu, X, zeros(2, 1), Z)
+    end
+
     @testset "MyNorm zero allocations" begin
         # Warm up
         MyNorm(u0, 1.0e-8, 1.0e-8)
@@ -140,6 +154,21 @@ mynorm_alloc(u, abstol, reltol) = @allocated MyNorm(u, abstol, reltol)
 
         alloc = @allocated IRKstep_adaptive!(ttj, uj, ej, dts, stats, coeffs, cache)
         @test alloc == 0
+    end
+
+    @testset "IRKstep_adaptive! zero allocations when dt changes" begin
+        (; X, Y, X2, Y2, mu, c) = coeffs
+        _fill_tableau_interp!(X, Y, X2, Y2, mu, c, s, Float64)
+
+        for _ in 1:2
+            ttj .= 0.0
+            uj .= u0
+            ej .= 0.0
+            dts .= (0.1, 0.11, 1.0)
+            step_number[] = 2
+            alloc = @allocated IRKstep_adaptive!(ttj, uj, ej, dts, stats, coeffs, cache)
+            @test alloc == 0
+        end
     end
 end
 
