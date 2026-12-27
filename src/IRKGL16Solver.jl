@@ -227,11 +227,11 @@ function _compute_save_times(saveat, t0::tType, tf::tType) where {tType}
             return sort(union(collect(tf:saveat:t0), t0), rev = true)
         end
     elseif saveat isa AbstractVector
-        if tf > t0
-            return sort(union(t0, saveat, tf))  # include t0 and tf to ensure full span
-        else
-            return sort(union(tf, saveat, t0), rev = true)
-        end
+        lo, hi = minmax(t0, tf)
+        all(t -> lo <= t <= hi, saveat) ||
+            throw(ArgumentError("Vector saveat times must lie within tspan"))
+        # Keep the endpoints as bounds for the interpolation cursor.
+        return sort(union(t0, saveat, tf); rev = tf < t0)
     else
         error("Unsupported saveat format")
     end
@@ -331,6 +331,9 @@ function _irk_integrate!(
         save_times = tType[]
     end
     next_save_index = 2  # start saving after t0
+    explicit_save_times = saveat isa AbstractVector && !isempty(saveat)
+    save_start = !explicit_save_times || t0 in saveat
+    save_end = !explicit_save_times || tf in saveat
 
     dense = dense && save_everystep
     hh = tType[]
@@ -340,8 +343,10 @@ function _irk_integrate!(
     uu = uType[]
     tt = tType[]
 
-    push!(uu, copy(u0))
-    push!(tt, t0)
+    if save_start
+        push!(uu, copy(u0))
+        push!(tt, t0)
+    end
 
     tj = [t0, zero(t0)]
     uj = copy(u0)
@@ -437,8 +442,10 @@ function _irk_integrate!(
         end
     end
 
-    push!(uu, copy(uj))
-    push!(tt, tj[1])
+    if save_end
+        push!(uu, copy(uj))
+        push!(tt, tj[1])
+    end
 
     if dense
         interp = _build_dense_interp(
