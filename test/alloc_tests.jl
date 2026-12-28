@@ -182,13 +182,14 @@ function check_saveat_allocations(::Val{simd}, L) where {simd}
     X = [0.0, 1.0]
     Y = [0.0 2.0; 0.0 4.0]
     Z = zeros(1)
-    kappa = zeros(2, 1)
+    kappa_buf = zeros(2)
+    kappa = reshape(kappa_buf, 2, 1)
     indices = eachindex(uj)
 
     if simd
         @test @inferred(
             IRKGaussLegendre._interp_saveat_simd!(
-                tt, uu, ux, uj, 0.0, 1.0, 1.0, 1.0, save_times, 1, X, Y, Z, kappa, L, indices, Val(2), Float64
+                tt, uu, ux, uj, 0.0, 1.0, 1.0, 1.0, save_times, 1, X, Y, Z, kappa, kappa_buf, L, indices, Val(2), Float64
             )
         ) == 4
     else
@@ -212,7 +213,7 @@ function check_saveat_allocations(::Val{simd}, L) where {simd}
     sizehint!(uu, 3)
     if simd
         alloc = @allocated IRKGaussLegendre._interp_saveat_simd!(
-            tt, uu, ux, uj, 0.0, 1.0, 1.0, 1.0, save_times, 1, X, Y, Z, kappa, L, indices, Val(2), Float64
+            tt, uu, ux, uj, 0.0, 1.0, 1.0, 1.0, save_times, 1, X, Y, Z, kappa, kappa_buf, L, indices, Val(2), Float64
         )
     else
         alloc = @allocated IRKGaussLegendre._interp_saveat_seq!(
@@ -225,10 +226,10 @@ function check_saveat_allocations(::Val{simd}, L) where {simd}
     empty!(uu)
     if simd
         @test IRKGaussLegendre._interp_saveat_simd!(
-            tt, uu, ux, uj, 0.0, 0.25, 1.0, 1.0, save_times, 1, X, Y, Z, kappa, L, indices, Val(2), Float64
+            tt, uu, ux, uj, 0.0, 0.25, 1.0, 1.0, save_times, 1, X, Y, Z, kappa, kappa_buf, L, indices, Val(2), Float64
         ) == 1
         @test_throws ErrorException IRKGaussLegendre._interp_saveat_simd!(
-            tt, uu, ux, uj, 0.0, 1.0, 1.0, 1.0, save_times, 1, X, zeros(2, 1), Z, kappa, L, indices, Val(2), Float64
+            tt, uu, ux, uj, 0.0, 1.0, 1.0, 1.0, save_times, 1, X, zeros(2, 1), Z, kappa, kappa_buf, L, indices, Val(2), Float64
         )
     else
         @test IRKGaussLegendre._interp_saveat_seq!(

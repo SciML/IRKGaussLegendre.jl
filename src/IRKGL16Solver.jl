@@ -261,13 +261,13 @@ end
 
 function _interp_saveat_simd!(
         tt, uu, ux, uj_, tj_, tj1, dts2, signdt, save_times, next_save_index,
-        X2, Y2, Z2, kappa_, L, indices, ::Val{s}, ::Type{floatType}
+        X2, Y2, Z2, kappa_matrix, kappa_buf, L, indices, ::Val{s}, ::Type{floatType}
     ) where {s, floatType}
     while signdt * (tj1 - save_times[next_save_index]) > 0
         theta = abs((save_times[next_save_index] - tj_) / dts2)
         Z2[1] = theta
-        PolInterp!(kappa_, X2, Y2, Z2)
-        kappa = vload(Vec{s, floatType}, kappa_, 1)
+        PolInterp!(kappa_matrix, X2, Y2, Z2)
+        kappa = vload(Vec{s, floatType}, kappa_buf, 1)
         for k in indices
             Lk = L[k]
             ux[k] = uj_[k] + sum(Lk * kappa)
@@ -399,7 +399,7 @@ function _irk_integrate!(
             if use_simd
                 next_save_index = _interp_saveat_simd!(
                     tt, uu, ux, uj_, tj_, tj[1], dts[2], signdt, save_times, next_save_index,
-                    X2, Y2, Z2, kappa, L, indices, Val(s), floatType
+                    X2, Y2, Z2, kappa, kappa_buf, L, indices, Val(s), floatType
                 )
             else
                 next_save_index = _interp_saveat_seq!(
@@ -428,7 +428,7 @@ function _irk_integrate!(
         if use_simd
             _interp_saveat_simd!(
                 tt, uu, ux, uj_, tj_, tj[1], dts[2], signdt, save_times, next_save_index,
-                X2, Y2, Z2, kappa, L, indices, Val(s), floatType
+                X2, Y2, Z2, kappa, kappa_buf, L, indices, Val(s), floatType
             )
         else
             _interp_saveat_seq!(
