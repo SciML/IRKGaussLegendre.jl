@@ -40,6 +40,42 @@ maxdiff(a, b) = maximum(maximum(abs.(x .- y)) for (x, y) in zip(a, b))
     end
 end
 
+@testset "saveat endpoint overrides and reusable schedules" begin
+    for simd in (false, true), tspan in ((0.0, 1.0), (1.0, 0.0))
+        prob = ODEProblem(exponential!, [0.5], tspan)
+        alg = IRKGL16(; simd)
+        opts = (; adaptive = false, dt = 0.25, abstol = 1.0e-12, reltol = 1.0e-12)
+        exact(t) = 0.5 * exp(t - tspan[1])
+        mid = 0.5
+        endpoints = [tspan[1], tspan[2]]
+        for (ss, se, expected) in (
+                (true, true, [endpoints[1], mid, endpoints[2]]),
+                (true, false, [endpoints[1], mid]),
+                (false, true, [mid, endpoints[2]]),
+                (false, false, [mid]),
+                (nothing, nothing, [mid]),
+            )
+            sol = solve(prob, alg; opts..., saveat = [mid], save_start = ss, save_end = se)
+            @test successful_retcode(sol)
+            @test sol.t == expected
+            @test maximum(abs.(only.(sol.u) .- exact.(expected))) < 1.0e-8
+        end
+
+        sol = solve(prob, alg; opts..., save_start = false, save_end = false)
+        @test !sol.dense
+        @test sol.t[1] != tspan[1] && sol.t[end] != tspan[2]
+
+        late = tspan[2] > tspan[1] ? 1.25 : -0.25
+        sol = solve(prob, alg; opts..., saveat = [mid, late])
+        @test successful_retcode(sol)
+        @test sol.t == [mid]
+        @test abs(only(sol.u[1]) - exact(mid)) < 1.0e-8
+
+        early = tspan[2] > tspan[1] ? -0.25 : 1.25
+        @test_throws ArgumentError solve(prob, alg; opts..., saveat = [early, mid])
+    end
+end
+
 @testset "Dense output uses the collocation interpolant" begin
     prob = ODEProblem(lotka_volterra!, [1.0, 1.0], (0.0, 10.0))
     ts = 0.05:0.1:9.95
