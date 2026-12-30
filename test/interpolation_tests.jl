@@ -17,17 +17,76 @@ exponential!(du, u, p, t) = (du .= u)
 
 maxdiff(a, b) = maximum(maximum(abs.(x .- y)) for (x, y) in zip(a, b))
 
+@testset "Adaptive saveat schedule" begin
+    for simd in (false, true), tspan in ((0.0, 1.0), (1.0, 0.0))
+        prob = ODEProblem(exponential!, [0.5], tspan)
+        ts = collect(0.05:0.1:0.95)
+        if tspan[1] > tspan[2]
+            reverse!(ts)
+        end
+        alg = IRKGL16(; simd)
+        opts = (; adaptive = true, abstol = 1.0e-10, reltol = 1.0e-10)
+        sol = solve(prob, alg; opts...)
+        @test sol.dense
+        @test maximum(abs(only(sol(t)) - 0.5 * exp(t - tspan[1])) for t in ts) < 1.0e-10
+
+        for times in (ts, [tspan[1]; ts], [ts; tspan[2]], [tspan[1]; ts; tspan[2]])
+            sa = solve(prob, alg; opts..., saveat = times)
+            @test successful_retcode(sa)
+            @test length(sa.u) == length(times)
+            @test sa.t == times
+            @test !sa.dense
+        end
+    end
+end
+
+@testset "saveat endpoint overrides and reusable schedules" begin
+    for simd in (false, true), tspan in ((0.0, 1.0), (1.0, 0.0))
+        prob = ODEProblem(exponential!, [0.5], tspan)
+        alg = IRKGL16(; simd)
+        opts = (; adaptive = false, dt = 0.25, abstol = 1.0e-12, reltol = 1.0e-12)
+        exact(t) = 0.5 * exp(t - tspan[1])
+        mid = 0.5
+        endpoints = [tspan[1], tspan[2]]
+        for (ss, se, expected) in (
+                (true, true, [endpoints[1], mid, endpoints[2]]),
+                (true, false, [endpoints[1], mid]),
+                (false, true, [mid, endpoints[2]]),
+                (false, false, [mid]),
+                (nothing, nothing, [mid]),
+            )
+            sol = solve(prob, alg; opts..., saveat = [mid], save_start = ss, save_end = se)
+            @test successful_retcode(sol)
+            @test sol.t == expected
+            @test maximum(abs.(only.(sol.u) .- exact.(expected))) < 1.0e-8
+        end
+
+        sol = solve(prob, alg; opts..., save_start = false, save_end = false)
+        @test !sol.dense
+        @test sol.t[1] != tspan[1] && sol.t[end] != tspan[2]
+
+        late = tspan[2] > tspan[1] ? 1.25 : -0.25
+        sol = solve(prob, alg; opts..., saveat = [mid, late])
+        @test successful_retcode(sol)
+        @test sol.t == [mid]
+        @test abs(only(sol.u[1]) - exact(mid)) < 1.0e-8
+
+        early = tspan[2] > tspan[1] ? -0.25 : 1.25
+        @test_throws ArgumentError solve(prob, alg; opts..., saveat = [early, mid])
+    end
+end
+
 @testset "Dense output uses the collocation interpolant" begin
     prob = ODEProblem(lotka_volterra!, [1.0, 1.0], (0.0, 10.0))
     ts = 0.05:0.1:9.95
-    ref = solve(prob, IRKGL16(), abstol = 1.0e-15, reltol = 1.0e-15, saveat = ts)
+    ref = solve(prob, IRKGL16(), abstol = 1.0e-15, reltol = 1.0e-15, saveat = [0.0; ts; 10.0])
 
     @testset "simd = $simd" for simd in (false, true)
         sol = solve(prob, IRKGL16(simd = simd), abstol = 1.0e-12, reltol = 1.0e-12)
         sa = solve(prob, IRKGL16(simd = simd), abstol = 1.0e-12, reltol = 1.0e-12, saveat = ts)
         @test sol.dense
         @test maxdiff(sol.(ts), ref.u[2:(end - 1)]) < 1.0e-6
-        @test maxdiff(sol.(ts), sa.u[2:(end - 1)]) < 1.0e-12
+        @test maxdiff(sol.(ts), sa.u) < 1.0e-12
         @test maxdiff(sol(ts).u, sol.(ts)) == 0
         @test all(sol(sol.t[i]) == sol.u[i] for i in eachindex(sol.t))
         @test sol(3.3; idxs = 2) == sol(3.3)[2]
@@ -44,7 +103,7 @@ maxdiff(a, b) = maximum(maximum(abs.(x .- y)) for (x, y) in zip(a, b))
     @testset "fixed step" begin
         sol = solve(prob, IRKGL16(), dt = 0.25, adaptive = false)
         sa = solve(prob, IRKGL16(), dt = 0.25, adaptive = false, saveat = ts)
-        @test maxdiff(sol.(ts), sa.u[2:(end - 1)]) < 1.0e-12
+        @test maxdiff(sol.(ts), sa.u) < 1.0e-12
         @test maxdiff(sol.(ts), ref.u[2:(end - 1)]) < 1.0e-6
     end
 
