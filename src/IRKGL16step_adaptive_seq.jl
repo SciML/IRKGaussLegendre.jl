@@ -65,7 +65,7 @@ function IRKstep_adaptive!(
                 for is in 1:s
                     Z[is] = gamma * c[is]
                 end
-                nu .= -(PolInterp(X, Y, Z))'
+                _extrapolation_coefficients!(nu, X, Y, Z)
             end
 
             @inbounds begin
@@ -297,13 +297,13 @@ function IRKNGLstep_adaptive_2nd!(
         if (dt != dtprev)
             # ExtrapolationCoefficients!(nu, mu, c,  sdt, signdt*dtprev, realuiType)
             if dtprev == 0
-                nu .= zeros(realuiType, s, s)
+                fill!(nu, zero(eltype(nu)))
             else
                 gamma = sdt / (signdt * dtprev)
                 for is in 1:s
                     Z[is] = gamma * c[is]
                 end
-                nu .= -(PolInterp(X, Y, Z))'
+                _extrapolation_coefficients!(nu, X, Y, Z)
             end
         end
 
