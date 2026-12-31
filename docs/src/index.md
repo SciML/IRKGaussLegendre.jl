@@ -45,8 +45,9 @@ sol = solve(prob, IRKGL16(), reltol=1e-12, abstol=1e-12)
 ### Common Keyword Arguments
 
 - `dt`: Step size
-- `saveat`: Specific times to save the solution. If given a number, expands to `tspan[1]:saveat:tspan[2]`
+- `saveat`: A nonempty vector saves its distinct times in integration order. Include either endpoint in the vector to save it; times after the final endpoint are ignored and times before the initial time raise an `ArgumentError`. A number sets the spacing and saves both endpoints. The default is `nothing`.
 - `save_everystep`: Save result at every step (default: `true`)
+- `save_start`, `save_end`: Explicitly save (`true`) or omit (`false`) the initial and final points, overriding whether `saveat` contains them; omitting an endpoint disables dense output (default: `nothing`)
 - `dense`: Dense output — when enabled, `sol(t)` evaluates the interpolating polynomial of the step containing `t` (the collocation polynomial, except for the position block of `second_order_ode` solutions, which uses the Nyström interpolant) and `sol(t, Val{1})` evaluates that polynomial's first derivative; `dense = false` interpolates linearly between saved points (default: enabled when every step is saved and `saveat` is not given)
 - `adaptive`: Enable adaptive time-stepping (default: `true`)
 - `maxiters`: Maximum number of fixed-point iterations

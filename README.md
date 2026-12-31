@@ -95,8 +95,9 @@ The user may indicate that the ODE problem has this special structure by setting
 #### Available common keyword arguments
 
 - **`dt`**: stepsize
-- **`saveat`**: denotes specific times to save the solution at, during the solving phase. If saveat is given a number, then it will automatically expand to tspan[1]:saveat:tspan[2]. The default value is []
+- **`saveat`**: A nonempty vector saves its distinct times in integration order. Include either endpoint in the vector to save it; times after the final endpoint are ignored and times before the initial time raise an `ArgumentError`. A number sets the spacing and saves both endpoints. The default is `nothing`.
 - **`save_everystep`**: saves the result at every step. Default is true
+- **`save_start`**, **`save_end`**: explicitly save (`true`) or omit (`false`) the initial and final points, overriding whether `saveat` contains them. Omitting an endpoint disables dense output. The default is `nothing`.
 - **`adaptive`**: =true (adaptive timestepping); =false (constant timestepping)
 - **`maxiters`**: maximum number of fixed-point iterations before stopping
 - **`abstol`**: absolute tolerance in adaptive timestepping (default abstol=1e-6)

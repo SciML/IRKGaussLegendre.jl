@@ -227,11 +227,12 @@ function _compute_save_times(saveat, t0::tType, tf::tType) where {tType}
             return sort(union(collect(tf:saveat:t0), t0), rev = true)
         end
     elseif saveat isa AbstractVector
-        if tf > t0
-            return sort(union(t0, saveat, tf))  # include t0 and tf to ensure full span
-        else
-            return sort(union(tf, saveat, t0), rev = true)
-        end
+        forward = tf >= t0
+        all(t -> forward ? t >= t0 : t <= t0, saveat) ||
+            throw(ArgumentError("Vector saveat times must not precede the start of tspan"))
+        # Times beyond the final endpoint are never reached.
+        in_span = filter(t -> forward ? t <= tf : t >= tf, saveat)
+        return sort(union(t0, in_span, tf); rev = !forward)
     else
         error("Unsupported saveat format")
     end
@@ -321,7 +322,7 @@ function _irk_integrate!(
         signdt, dts, stats, coeffs, cache,
         dense_c, dense_b, dense_eta, X2, Y2, Z2, kappa_buf,
         ::Val{s}, ::Val{use_simd}, ::Val{second_order_ode},
-        save_everystep::Bool, saveat, dense::Bool, verbose
+        save_everystep::Bool, saveat, save_start, save_end, dense::Bool, verbose
     ) where {SF, uType, tType, s, use_simd, second_order_ode}
     has_saveat = saveat !== nothing
     kappa = reshape(kappa_buf, s, 1)
@@ -332,8 +333,11 @@ function _irk_integrate!(
         save_times = tType[]
     end
     next_save_index = 2  # start saving after t0
+    explicit_save_times = saveat isa AbstractVector && !isempty(saveat)
+    save_start = something(save_start, !explicit_save_times || t0 in saveat)
+    save_end = something(save_end, !explicit_save_times || tf in saveat)
 
-    dense = dense && save_everystep
+    dense = dense && save_everystep && save_start && save_end
     hh = tType[]
     Ls = Matrix{eltype(u0)}[]
 
@@ -341,8 +345,10 @@ function _irk_integrate!(
     uu = uType[]
     tt = tType[]
 
-    push!(uu, copy(u0))
-    push!(tt, t0)
+    if save_start
+        push!(uu, copy(u0))
+        push!(tt, t0)
+    end
 
     tj = [t0, zero(t0)]
     uj = copy(u0)
@@ -438,8 +444,10 @@ function _irk_integrate!(
         end
     end
 
-    push!(uu, copy(uj))
-    push!(tt, tj[1])
+    if save_end
+        push!(uu, copy(uj))
+        push!(tt, tj[1])
+    end
 
     if dense
         interp = _build_dense_interp(
@@ -461,7 +469,7 @@ function _solve_simd!(
         prob, alg::IRKGL16{s, second_order_ode, simd, fseq, maxtrials, initial_extrapolation},
         f::fT, u0::uType, t0::tType, tf::tType, dtprev, signdt, dts, abstol, reltol,
         Dmin, step_number, length_u, length_q, maxiters, save_everystep, saveat,
-        dense, adaptive::Bool, verbose, stats
+        save_start, save_end, dense, adaptive::Bool, verbose, stats
     ) where {s, second_order_ode, simd, fseq, maxtrials, initial_extrapolation, fT, uType, tType}
     floatType = eltype(u0)
     coeffs_base = tcoeffs{tType}(
@@ -528,7 +536,7 @@ function _solve_simd!(
     return _irk_integrate!(
         _SIMD_STEP_FUNCS[step_idx], prob, alg, u0, t0, tf, signdt, dts, stats, coeffs, cache,
         c_, b_, eta_, X2, Y2, Z2, kappa_, Val(s), Val(true), Val(second_order_ode),
-        save_everystep, saveat, dense, verbose
+        save_everystep, saveat, save_start, save_end, dense, verbose
     )
 end
 
@@ -536,7 +544,7 @@ function _solve_seq!(
         prob, alg::IRKGL16{s, second_order_ode, simd, fseq, maxtrials, initial_extrapolation},
         f::fT, u0::uType, t0::tType, tf::tType, dtprev, signdt, dts, abstol, reltol,
         Dmin, step_number, length_u, length_q, maxiters, save_everystep, saveat,
-        dense, adaptive::Bool, verbose, stats
+        save_start, save_end, dense, adaptive::Bool, verbose, stats
     ) where {s, second_order_ode, simd, fseq, maxtrials, initial_extrapolation, fT, uType, tType}
     coeffs = tcoeffs{tType}(
         zeros(s, s), zeros(s), zeros(s),
@@ -593,7 +601,7 @@ function _solve_seq!(
     return _irk_integrate!(
         _SEQ_STEP_FUNCS[step_idx], prob, alg, u0, t0, tf, signdt, dts, stats, coeffs, cache,
         c, b, eta, X2, Y2, Z2, kappa, Val(s), Val(false), Val(second_order_ode),
-        save_everystep, saveat, dense, verbose
+        save_everystep, saveat, save_start, save_end, dense, verbose
     )
 end
 
@@ -628,6 +636,8 @@ function SciMLBase.__solve(
         maxiters = 100,
         save_everystep = true,
         saveat = nothing,
+        save_start = nothing,
+        save_end = nothing,
         dense = save_everystep && saveat === nothing,
         adaptive = true,
         reltol = eltype(tspanType)(1.0e-6),
@@ -698,13 +708,13 @@ function SciMLBase.__solve(
         return _solve_simd!(
             prob, alg, f, u0, t0, tf, dtprev, signdt, dts, abstol, reltol,
             Dmin, step_number, length_u, length_q, maxiters, save_everystep, saveat,
-            dense, adaptive, verbose, stats
+            save_start, save_end, dense, adaptive, verbose, stats
         )
     else
         return _solve_seq!(
             prob, alg, f, u0, t0, tf, dtprev, signdt, dts, abstol, reltol,
             Dmin, step_number, length_u, length_q, maxiters, save_everystep, saveat,
-            dense, adaptive, verbose, stats
+            save_start, save_end, dense, adaptive, verbose, stats
         )
     end
 end
