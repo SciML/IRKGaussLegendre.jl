@@ -201,3 +201,79 @@ end
     # Total allocation should be bounded
     @test alloc < 150_000  # Less than 150KB total for this problem
 end
+
+function check_saveat_allocations(::Val{simd}, L) where {simd}
+    tt = Float64[]
+    uu = Vector{Float64}[]
+    ux = zeros(1)
+    uj = [1.0]
+    save_times = [0.25, 0.5, 0.75, 1.0]
+    X = [0.0, 1.0]
+    Y = [0.0 2.0; 0.0 4.0]
+    Z = zeros(1)
+    kappa_buf = zeros(2)
+    kappa = reshape(kappa_buf, 2, 1)
+    indices = eachindex(uj)
+
+    if simd
+        @test @inferred(
+            IRKGaussLegendre._interp_saveat_simd!(
+                tt, uu, ux, uj, 0.0, 1.0, 1.0, 1.0, save_times, 1, X, Y, Z, kappa, kappa_buf, L, indices, Val(2), Float64
+            )
+        ) == 4
+    else
+        @test @inferred(
+            IRKGaussLegendre._interp_saveat_seq!(
+                tt, uu, ux, uj, 0.0, 1.0, 1.0, 1.0, save_times, 1, X, Y, Z, kappa, L, indices, 2
+            )
+        ) == 4
+    end
+    @test tt == [0.25, 0.5, 0.75]
+    @test uu == [[3.0], [5.0], [7.0]]
+
+    empty!(tt)
+    empty!(uu)
+    sizehint!(tt, 3)
+    sizehint!(uu, 3)
+    copy_bytes = @allocated for _ in 1:3
+        push!(uu, copy(ux))
+    end
+    empty!(uu)
+    sizehint!(uu, 3)
+    if simd
+        alloc = @allocated IRKGaussLegendre._interp_saveat_simd!(
+            tt, uu, ux, uj, 0.0, 1.0, 1.0, 1.0, save_times, 1, X, Y, Z, kappa, kappa_buf, L, indices, Val(2), Float64
+        )
+    else
+        alloc = @allocated IRKGaussLegendre._interp_saveat_seq!(
+            tt, uu, ux, uj, 0.0, 1.0, 1.0, 1.0, save_times, 1, X, Y, Z, kappa, L, indices, 2
+        )
+    end
+    @test alloc == copy_bytes
+
+    empty!(tt)
+    empty!(uu)
+    if simd
+        @test IRKGaussLegendre._interp_saveat_simd!(
+            tt, uu, ux, uj, 0.0, 0.25, 1.0, 1.0, save_times, 1, X, Y, Z, kappa, kappa_buf, L, indices, Val(2), Float64
+        ) == 1
+        @test_throws ErrorException IRKGaussLegendre._interp_saveat_simd!(
+            tt, uu, ux, uj, 0.0, 1.0, 1.0, 1.0, save_times, 1, X, zeros(2, 1), Z, kappa, kappa_buf, L, indices, Val(2), Float64
+        )
+    else
+        @test IRKGaussLegendre._interp_saveat_seq!(
+            tt, uu, ux, uj, 0.0, 0.25, 1.0, 1.0, save_times, 1, X, Y, Z, kappa, L, indices, 2
+        ) == 1
+        @test_throws ErrorException IRKGaussLegendre._interp_saveat_seq!(
+            tt, uu, ux, uj, 0.0, 1.0, 1.0, 1.0, save_times, 1, X, zeros(2, 1), Z, kappa, L, indices, 2
+        )
+    end
+    @test isempty(tt) && isempty(uu)
+    return nothing
+end
+
+@testset "saveat interpolation only allocates saved states" begin
+    check_saveat_allocations(Val(false), [[2.0], [1.0]])
+    L = IRKGaussLegendre.VecArray{2, Float64, 2}(reshape([2.0, 1.0], 2, 1))
+    check_saveat_allocations(Val(true), L)
+end

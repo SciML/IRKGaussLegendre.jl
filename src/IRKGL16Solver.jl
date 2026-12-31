@@ -245,7 +245,7 @@ function _interp_saveat_seq!(
     while signdt * (tj1 - save_times[next_save_index]) > 0
         theta = abs((save_times[next_save_index] - tj_) / dts2)
         Z2[1] = theta
-        kappa .= PolInterp(X2, Y2, Z2)
+        PolInterp!(kappa, X2, Y2, Z2)
         for k in indices
             dUik = kappa[1] * L[1][k]
             for js in 2:s
@@ -262,13 +262,13 @@ end
 
 function _interp_saveat_simd!(
         tt, uu, ux, uj_, tj_, tj1, dts2, signdt, save_times, next_save_index,
-        X2, Y2, Z2, kappa_, L, indices, ::Val{s}, ::Type{floatType}
+        X2, Y2, Z2, kappa_matrix, kappa_buf, L, indices, ::Val{s}, ::Type{floatType}
     ) where {s, floatType}
     while signdt * (tj1 - save_times[next_save_index]) > 0
         theta = abs((save_times[next_save_index] - tj_) / dts2)
         Z2[1] = theta
-        kappa_ .= PolInterp(X2, Y2, Z2)
-        kappa = vload(Vec{s, floatType}, kappa_, 1)
+        PolInterp!(kappa_matrix, X2, Y2, Z2)
+        kappa = vload(Vec{s, floatType}, kappa_buf, 1)
         for k in indices
             Lk = L[k]
             ux[k] = uj_[k] + sum(Lk * kappa)
@@ -325,6 +325,7 @@ function _irk_integrate!(
         save_everystep::Bool, saveat, save_start, save_end, dense::Bool, verbose
     ) where {SF, uType, tType, s, use_simd, second_order_ode}
     has_saveat = saveat !== nothing
+    kappa = reshape(kappa_buf, s, 1)
     if has_saveat
         save_everystep = false
         save_times = _compute_save_times(saveat, t0, tf)
@@ -404,12 +405,12 @@ function _irk_integrate!(
             if use_simd
                 next_save_index = _interp_saveat_simd!(
                     tt, uu, ux, uj_, tj_, tj[1], dts[2], signdt, save_times, next_save_index,
-                    X2, Y2, Z2, kappa_buf, L, indices, Val(s), floatType
+                    X2, Y2, Z2, kappa, kappa_buf, L, indices, Val(s), floatType
                 )
             else
                 next_save_index = _interp_saveat_seq!(
                     tt, uu, ux, uj_, tj_, tj[1], dts[2], signdt, save_times, next_save_index,
-                    X2, Y2, Z2, kappa_buf, L, indices, s
+                    X2, Y2, Z2, kappa, L, indices, s
                 )
             end
             if tj[1] == save_times[next_save_index]
@@ -433,12 +434,12 @@ function _irk_integrate!(
         if use_simd
             _interp_saveat_simd!(
                 tt, uu, ux, uj_, tj_, tj[1], dts[2], signdt, save_times, next_save_index,
-                X2, Y2, Z2, kappa_buf, L, indices, Val(s), floatType
+                X2, Y2, Z2, kappa, kappa_buf, L, indices, Val(s), floatType
             )
         else
             _interp_saveat_seq!(
                 tt, uu, ux, uj_, tj_, tj[1], dts[2], signdt, save_times, next_save_index,
-                X2, Y2, Z2, kappa_buf, L, indices, s
+                X2, Y2, Z2, kappa, L, indices, s
             )
         end
     end

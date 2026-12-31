@@ -27,3 +27,10 @@ end
         @test isdefined(@__MODULE__, name)
     end
 end
+
+@testset "saveat interpolation inference" begin
+    JET.@test_opt target_modules = (IRKGaussLegendre,) IRKGaussLegendre._interp_saveat_seq!(
+        Float64[], Vector{Float64}[], zeros(1), [1.0], 0.0, 1.0, 1.0, 1.0, [0.5, 1.0], 1,
+        [0.0, 1.0], [0.0 2.0; 0.0 4.0], zeros(1), zeros(2, 1), [[2.0], [1.0]], 1:1, 2
+    )
+end
